@@ -1,0 +1,149 @@
+"""Fraud detection inference API.
+
+Run:   uvicorn app.main:app --host 127.0.0.1 --port 8001
+Docs:  http://127.0.0.1:8001/docs
+"""
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import asynccontextmanager
+
+import numpy as np
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+from app.metrics import LATENCY, MODEL_INFO, PREDICTIONS, REQUESTS
+from app.model_loader import LoadedModel, load_model
+from app.schemas import (
+    BatchItem,
+    BatchRequest,
+    BatchResponse,
+    PredictionResponse,
+    Transaction,
+)
+from app.settings import get_settings
+from fraud_detection.features import build_features
+
+settings = get_settings()
+logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("fraud-api")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.model = None
+    # If loading fails, the exception stops startup: the process exits with a
+    # clear error (a pod would go to CrashLoopBackOff instead of serving junk).
+    loaded = load_model(settings.model_path, settings.model_n_jobs)
+    app.state.model = loaded
+    MODEL_INFO.labels(model_name=loaded.info.get("name", "fraud-detector"), model_version=loaded.version).set(1)
+    log.info("Loaded model %s v%s from %s", loaded.info.get("name"), loaded.version, settings.model_path)
+    yield
+
+
+app = FastAPI(
+    title="Fraud Detection API",
+    description="Scores PaySim TRANSFER / CASH_OUT transactions with the RandomForest "
+    "registered in MLflow as fraud-detector@champion.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+
+@app.middleware("http")
+async def prometheus_middleware(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    # Use the route template (e.g. "/predict"), not the raw URL, to keep label
+    # cardinality bounded; unknown paths are grouped together.
+    route = request.scope.get("route")
+    endpoint = getattr(route, "path", "unmatched")
+    if endpoint != "/metrics":
+        LATENCY.labels(request.method, endpoint).observe(time.perf_counter() - start)
+    REQUESTS.labels(request.method, endpoint, str(response.status_code)).inc()
+    return response
+
+
+def _loaded(request: Request) -> LoadedModel:
+    loaded = request.app.state.model
+    if loaded is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    return loaded
+
+
+def _score(loaded: LoadedModel, transactions: list[Transaction]) -> np.ndarray:
+    df = pd.DataFrame([t.model_dump() for t in transactions])
+    return loaded.model.predict_proba(build_features(df))[:, 1]
+
+
+def _label(p: float) -> str:
+    return "Fraudulent" if p >= settings.decision_threshold else "Legitimate"
+
+
+@app.get("/health")
+def health() -> dict:
+    """Liveness: the process is up and serving HTTP."""
+    return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready(request: Request, response: Response) -> dict:
+    """Readiness: the model is loaded and can serve predictions."""
+    loaded = request.app.state.model
+    if loaded is None:
+        response.status_code = 503
+        return {"status": "not ready"}
+    return {"status": "ready", "model_version": loaded.version}
+
+
+@app.get("/model")
+def model_info(request: Request) -> dict:
+    loaded = _loaded(request)
+    return {**loaded.info, "decision_threshold": settings.decision_threshold}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+# Prediction endpoints are plain `def`: FastAPI runs them in a worker thread, so
+# CPU-bound inference does not block the event loop.
+@app.post("/predict", response_model=PredictionResponse)
+def predict(transaction: Transaction, request: Request) -> PredictionResponse:
+    loaded = _loaded(request)
+    start = time.perf_counter()
+    p = float(_score(loaded, [transaction])[0])
+    label = _label(p)
+    PREDICTIONS.labels(label=label).inc()
+    return PredictionResponse(
+        prediction=label,
+        fraud_probability=p,
+        model_version=loaded.version,
+        latency_ms=round((time.perf_counter() - start) * 1000, 3),
+    )
+
+
+@app.post("/predict/batch", response_model=BatchResponse)
+def predict_batch(batch: BatchRequest, request: Request) -> BatchResponse:
+    if len(batch.transactions) > settings.max_batch_size:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Batch has {len(batch.transactions)} transactions; maximum is {settings.max_batch_size}",
+        )
+    loaded = _loaded(request)
+    start = time.perf_counter()
+    probs = _score(loaded, batch.transactions)
+    items = [BatchItem(prediction=_label(float(p)), fraud_probability=float(p)) for p in probs]
+    fraud_count = sum(i.prediction == "Fraudulent" for i in items)
+    PREDICTIONS.labels(label="Fraudulent").inc(fraud_count)
+    PREDICTIONS.labels(label="Legitimate").inc(len(items) - fraud_count)
+    return BatchResponse(
+        predictions=items,
+        count=len(items),
+        fraud_count=fraud_count,
+        model_version=loaded.version,
+        latency_ms=round((time.perf_counter() - start) * 1000, 3),
+    )
