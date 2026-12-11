@@ -1,0 +1,36 @@
+# Copy to terraform.tfvars (gitignored) to override defaults. Everything is optional
+# except image_tag and model_version, which scripts/deploy.sh passes with -var.
+
+# Which cluster: the Minikube profile "fraud-detection" (NOT "minikube", which is
+# a different cluster on this machine).
+# kubeconfig_path = "~/.kube/config"
+# kube_context    = "fraud-detection"
+
+# What to deploy (normally set by scripts/deploy.sh from the image itself):
+# image_tag     = "v1-4392fb1"   # v<model_version>-<git short sha>
+# model_version = "1"            # must match the "v<model_version>-" tag prefix
+
+# namespace  = "fraud-detection"
+# image_name = "fraud-api"
+
+# Scaling. max_replicas x memory_limit must fit in memory_budget_mib
+# (5 x 512Mi = 2560Mi on the 6 GB node, leaving room for Prometheus/Grafana).
+# min_replicas      = 3
+# max_replicas      = 5
+# hpa_cpu_target    = 70     # % of cpu_request
+# memory_budget_mib = 2560
+
+# Per-pod resources, from the Phase 3 measurements (1 pod ~ 1 core, ~180 MiB peak):
+# cpu_request    = "500m"
+# cpu_limit      = "1"
+# memory_request = "256Mi"
+# memory_limit   = "512Mi"
+
+# node_port = 30080   # http://<minikube ip>:30080
+
+# API settings (ConfigMap -> env vars). Changing any of these changes the pod
+# template's config checksum, so the next apply does a rolling update.
+# decision_threshold = 0.5
+# max_batch_size     = 1000
+# model_n_jobs       = 1
+# log_level          = "INFO"   # DEBUG | INFO | WARNING | ERROR

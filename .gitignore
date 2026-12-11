@@ -8,3 +8,7 @@ __pycache__/
 *.tfstate*
 logs/
 model_artifacts/
+# Terraform: state and plans stay local; the provider lock file IS committed
+*.tfplan
+**/terraform.tfvars
+crash.log
