@@ -4,10 +4,14 @@ Verifies that a deployed service (local uvicorn, Docker, Kubernetes) reproduces
 the offline test results, and reports single-request latency.
 
 Usage:  python scripts/evaluate_api.py --url http://127.0.0.1:8001 [--limit N]
+        python scripts/evaluate_api.py --url ... --check-against model_artifacts/model_info.json
+--check-against exits with code 1 unless TN/FP/FN/TP equal the offline test
+results recorded for the deployed model (full test set only).
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -29,6 +33,7 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=1000)
     ap.add_argument("--limit", type=int, default=None, help="stratified sample size (default: full test set)")
     ap.add_argument("--latency-requests", type=int, default=200)
+    ap.add_argument("--check-against", type=Path, default=None)
     args = ap.parse_args()
 
     df = pd.read_csv(config.TEST_PATH)
@@ -51,6 +56,15 @@ def main() -> None:
           f"({len(df) / elapsed:,.0f} tx/s)")
     for k, v in metrics.items():
         print(f"  {k:16s} {v:.4f}" if isinstance(v, float) else f"  {k:16s} {v:,}")
+
+    if args.check_against:
+        expected = json.loads(args.check_against.read_text())["test_metrics"]
+        keys = ["test_tn", "test_fp", "test_fn", "test_tp"]
+        diffs = {k: (int(expected[k]), metrics[k]) for k in keys if int(expected[k]) != metrics[k]}
+        if diffs or args.limit:
+            print(f"CHECK FAILED vs {args.check_against} (expected, got): {diffs or 'use the full test set'}")
+            sys.exit(1)
+        print(f"CHECK PASSED: confusion matrix identical to offline test results in {args.check_against}")
 
     rows = df[FIELDS].sample(args.latency_requests, random_state=1).to_dict("records")
     lat = []

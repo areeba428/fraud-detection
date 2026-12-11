@@ -1,0 +1,18 @@
+# Environment variables for the API (same names as app/settings.py).
+# Pods read env vars only at start: after changing this, roll the Deployment
+# (kubectl rollout restart). Phase 5 (Terraform) automates that with a
+# checksum annotation on the pod template.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fraud-api-config
+  namespace: fraud-detection
+  labels:
+    app.kubernetes.io/name: fraud-api
+    app.kubernetes.io/part-of: fraud-detection
+data:
+  MODEL_PATH: /app/model_artifacts
+  DECISION_THRESHOLD: "0.5"
+  MAX_BATCH_SIZE: "1000"
+  MODEL_N_JOBS: "1"
+  LOG_LEVEL: INFO

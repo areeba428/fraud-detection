@@ -2,6 +2,12 @@
 for D seconds, then report throughput and latency percentiles.
 
 Usage:  python scripts/load_test.py --url http://127.0.0.1:8001 -c 4 -d 60
+        python scripts/load_test.py --url http://<minikube-ip>:30080 -c 6 -d 120 --no-keepalive
+
+--no-keepalive opens a new connection per request. Kubernetes Services balance
+per CONNECTION, so with keep-alive each client sticks to one pod; use this flag
+to spread load over all pods (HPA and rolling-update tests).
+--fail-on-error exits with code 1 if any request failed (for CI).
 """
 from __future__ import annotations
 
@@ -21,8 +27,11 @@ from fraud_detection import config  # noqa: E402
 FIELDS = ["step", "type", "amount", "oldbalanceOrg", "newbalanceOrig", "oldbalanceDest", "newbalanceDest"]
 
 
-def worker(url: str, rows: list[dict], deadline: float, lat: list, errors: list, offset: int) -> None:
+def worker(url: str, rows: list[dict], deadline: float, lat: list, errors: list, offset: int,
+           keepalive: bool) -> None:
     session = requests.Session()
+    if not keepalive:
+        session.headers["Connection"] = "close"
     i = offset
     while time.perf_counter() < deadline:
         t = time.perf_counter()
@@ -40,6 +49,8 @@ def main() -> None:
     ap.add_argument("--url", default="http://127.0.0.1:8001")
     ap.add_argument("-c", "--concurrency", type=int, default=4)
     ap.add_argument("-d", "--duration", type=float, default=60)
+    ap.add_argument("--no-keepalive", action="store_true")
+    ap.add_argument("--fail-on-error", action="store_true")
     args = ap.parse_args()
 
     rows = pd.read_csv(config.TEST_PATH).sample(5000, random_state=3)[FIELDS].to_dict("records")
@@ -47,7 +58,7 @@ def main() -> None:
     errors: list[str] = []
     deadline = time.perf_counter() + args.duration
     threads = [
-        threading.Thread(target=worker, args=(args.url, rows, deadline, lat, errors, k * 1000))
+        threading.Thread(target=worker, args=(args.url, rows, deadline, lat, errors, k * 1000, not args.no_keepalive))
         for k in range(args.concurrency)
     ]
     start = time.perf_counter()
@@ -57,13 +68,15 @@ def main() -> None:
         t.join()
     elapsed = time.perf_counter() - start
 
-    a = np.array(lat)
-    print(f"concurrency={args.concurrency} duration={elapsed:.1f}s requests={len(a):,} errors={len(errors)} "
-          f"throughput={len(a) / elapsed:.1f} req/s")
+    a = np.array(lat) if lat else np.array([0.0])
+    print(f"concurrency={args.concurrency} keepalive={not args.no_keepalive} duration={elapsed:.1f}s "
+          f"requests={len(lat):,} errors={len(errors)} throughput={len(lat) / elapsed:.1f} req/s")
     print(f"latency ms: p50={np.percentile(a, 50):.1f} p95={np.percentile(a, 95):.1f} "
           f"p99={np.percentile(a, 99):.1f} max={a.max():.1f}")
     if errors:
         print("first error:", errors[0])
+        if args.fail_on_error:
+            sys.exit(1)
 
 
 if __name__ == "__main__":
