@@ -40,7 +40,15 @@ async def lifespan(app: FastAPI):
     loaded = load_model(settings.model_path, settings.model_n_jobs)
     app.state.model = loaded
     MODEL_INFO.labels(model_name=loaded.info.get("name", "fraud-detector"), model_version=loaded.version).set(1)
-    log.info("Loaded model %s v%s from %s", loaded.info.get("name"), loaded.version, settings.model_path)
+    log.info(
+        "Loaded model %s v%s (training run %s) from %s; decision_threshold=%s, max_batch_size=%s",
+        loaded.info.get("name"),
+        loaded.version,
+        loaded.info.get("run_name", "unknown"),
+        settings.model_path,
+        settings.decision_threshold,
+        settings.max_batch_size,
+    )
     yield
 
 
