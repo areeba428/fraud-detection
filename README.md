@@ -93,6 +93,11 @@ Scale with replicas, not bigger pods. Memory is flat at about 180 MiB.
 
 ## Phase 4: Kubernetes (Minikube)
 
+> **Superseded by Terraform (Phase 5).** The YAML in `k8s/` is kept as a readable
+> reference and for the Phase 4 evidence only. The live deployment is created by
+> `infra/terraform` via `scripts/deploy.sh`. Do not `kubectl apply -f k8s/` against
+> the Terraform-managed namespace, because Terraform would see that as drift.
+
 Manifests in `k8s/` (applied in file order):
 
 | File | Object | Key settings |
@@ -117,7 +122,7 @@ minikube start -p fraud-detection --driver=docker --cpus=4 --memory=6g --addons=
 docker update --cpus=4 fraud-detection        # WSL2: minikube cannot set the CPU cap itself
 minikube -p fraud-detection image load fraud-api:v1-4392fb1
 
-kubectl apply -f k8s/                          # validation only; Phase 5 moves this to Terraform
+kubectl apply -f k8s/                          # Phase 4 validation only (superseded: use scripts/deploy.sh)
 kubectl -n fraud-detection rollout status deploy/fraud-api
 curl http://$(minikube -p fraud-detection ip):30080/ready
 
@@ -152,3 +157,87 @@ Run `kubectl -n fraud-detection rollout restart deploy/fraud-api` after changing
   image runs with different settings.
 - **Probes**: *startup* (has it finished starting?), *readiness* (should it get traffic
   now?), *liveness* (is it stuck, so restart it?).
+
+## Phase 5: Infrastructure as Code (Terraform)
+
+Everything in the cluster is created by Terraform. `scripts/deploy.sh` is the single
+deploy entry point (Jenkins calls it in Phase 6).
+
+```bash
+scripts/deploy.sh v1-31ac4d3   # deploy a specific image tag
+scripts/deploy.sh              # deploy the tag the current commit builds to (builds it if missing)
+
+terraform -chdir=infra/terraform output                  # URL, image tag, model version
+terraform -chdir=infra/terraform plan -var image_tag=v1-31ac4d3 -var model_version=1
+terraform -chdir=infra/terraform destroy -var image_tag=v1-31ac4d3 -var model_version=1
+```
+
+Evidence: [docs/phase5-evidence.md](docs/phase5-evidence.md) and
+[docs/phase5-k8s-verify.md](docs/phase5-k8s-verify.md).
+
+### Architecture
+
+```
+infra/terraform/
+├── versions.tf               Terraform >= 1.9; providers pinned: kubernetes 3.6.0, helm 3.3.0
+├── providers.tf              both providers use ~/.kube/config, context "fraud-detection"
+├── variables.tf              all inputs, with validation (tag format, replicas, quantities, ...)
+├── main.tf                   module "fraud_api" (+ module "monitoring" in Phase 7)
+├── outputs.tf                service_url, node port, cluster DNS, image, image_tag, model_version
+├── terraform.tfvars.example  commented overrides (copy to terraform.tfvars, gitignored)
+├── .terraform.lock.hcl       exact provider builds + checksums (committed)
+└── modules/fraud-api/        kubernetes_namespace_v1, kubernetes_config_map_v1,
+                              kubernetes_deployment_v1, kubernetes_service_v1,
+                              kubernetes_horizontal_pod_autoscaler_v2
+```
+
+The module uses the same settings and labels as `k8s/`. It adds three things the YAML could not do:
+
+- **Config checksum.** The pod template carries `checksum/config` = sha256 of the ConfigMap
+  data. Changing a setting (e.g. `-var log_level=DEBUG`) changes the template, so `apply`
+  performs a rolling update automatically. No manual `rollout restart` is needed.
+- **The HPA owns the replica count.** `lifecycle.ignore_changes = [spec[0].replicas]`, so
+  Terraform does not reset the HPA's choice on every apply. The restart annotation that
+  `kubectl rollout restart` adds is ignored the same way.
+- **Guard rails.** Validation rejects bad inputs, and preconditions check that the image tag
+  matches the model version (`v<model_version>-...`) and that
+  `max_replicas x memory_limit <= memory_budget_mib` (5 x 512Mi = 2.5 GiB).
+
+**Deploy flow** (`scripts/deploy.sh <tag>`):
+
+```
+build image (if missing, scripts/build_image.sh)
+  -> read model version from the image label fraud.model.version
+  -> minikube image load
+  -> terraform init -> validate -> apply -var image_tag -var model_version
+       (apply waits for the Deployment rollout to finish)
+  -> smoke test GET /ready on the service_url output
+```
+
+A new image tag changes only the Deployment's pod template. Kubernetes then replaces
+pods one at a time (maxUnavailable 0, maxSurge 1, readiness probe, preStop delay).
+Phase 5 evidence: 0 failed of 3,048 requests during such a deploy.
+
+### Terraform in one minute (viva notes)
+
+- **`terraform init`**: downloads the providers (kubernetes, helm) pinned in
+  `.terraform.lock.hcl`, sets up the modules and the state backend. Run it once per
+  checkout, and again after changing providers or modules.
+- **`terraform plan`**: reads the real cluster, compares it with the configuration and the
+  state, and prints exactly what it would create (`+`), change (`~`) or destroy (`-`). It
+  changes nothing. If the plan says "No changes", reality matches the code (idempotency).
+- **`terraform apply`**: makes those changes in dependency order (namespace -> ConfigMap,
+  Service -> Deployment -> HPA) and records the result in the state.
+- **`terraform destroy`**: deletes everything recorded in the state, in reverse order.
+- **State file (`terraform.tfstate`)**: Terraform's record of which real objects it manages
+  (their IDs and last known attributes). It maps `module.fraud_api.kubernetes_deployment_v1.api`
+  to the Deployment `fraud-detection/fraud-api`. Without it, Terraform would not know these
+  objects belong to it. It can contain sensitive values, so it is **not committed** (gitignored).
+
+**Why a team would use remote state with locking.** Local state lives on one laptop. If two
+people (or Jenkins and a person) run `apply` at the same time, or each has a different
+copy of the state, they overwrite each other's changes or Terraform loses track of
+resources. A **remote backend** (e.g. S3 + DynamoDB, Azure Blob, GCS, Terraform Cloud) keeps
+one shared, backed-up, access-controlled state. **Locking** makes a second `apply` wait
+until the first finishes. For this single-developer project on a local Minikube, local
+state is enough. In Phase 6, Jenkins runs on the same machine and uses the same state file.
