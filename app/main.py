@@ -6,6 +6,7 @@ Docs:  http://127.0.0.1:8001/docs
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -73,9 +74,18 @@ def _loaded(request: Request) -> LoadedModel:
     return loaded
 
 
+# One inference at a time per process. A RandomForest prediction hands the GIL
+# back and forth once per tree (200x); with several request threads competing,
+# those hand-offs stall each other and throughput DROPS (measured: 17.9 req/s
+# with 1 client vs 7.5 req/s with 4). Serialising keeps one core fully busy;
+# more throughput comes from more Kubernetes replicas.
+_INFERENCE_LOCK = threading.Lock()
+
+
 def _score(loaded: LoadedModel, transactions: list[Transaction]) -> np.ndarray:
-    df = pd.DataFrame([t.model_dump() for t in transactions])
-    return loaded.model.predict_proba(build_features(df))[:, 1]
+    X = build_features(pd.DataFrame([t.model_dump() for t in transactions]))
+    with _INFERENCE_LOCK:
+        return loaded.model.predict_proba(X)[:, 1]
 
 
 def _label(p: float) -> str:

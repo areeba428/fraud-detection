@@ -43,3 +43,32 @@ Endpoints: `POST /predict`, `POST /predict/batch` (max 1000), `GET /health` (liv
 Environment variables: `MODEL_PATH` (default `./model_artifacts`), `DECISION_THRESHOLD`
 (0.5), `MAX_BATCH_SIZE` (1000), `MODEL_N_JOBS` (1), `LOG_LEVEL` (INFO).
 Run one uvicorn worker per container; Prometheus counters live in process memory.
+
+## Phase 3: Docker image
+
+The image serves the exported model in `model_artifacts/` (run `scripts/export_model.py`
+first). It contains only `app/`, `fraud_detection/`, `model_artifacts/` and the runtime
+dependencies from `requirements-api.txt`. MLflow is not installed in the image: the
+model is loaded with skops directly, and a test proves the predictions are identical
+to `mlflow.sklearn.load_model`.
+
+```bash
+scripts/build_image.sh                  # builds fraud-api:v<model_version>-<git sha>[-dirty]
+scripts/build_image.sh --print-tag      # only print the tag (used by CI)
+
+docker run -d --name fraud-api -p 8001:8000 "$(scripts/build_image.sh --print-tag)"
+curl http://127.0.0.1:8001/ready
+
+python scripts/replay_transactions.py --url http://127.0.0.1:8001 -n 30 --fraud-share 0.5
+python scripts/evaluate_api.py --url http://127.0.0.1:8001     # must match Phase 1
+python scripts/load_test.py --url http://127.0.0.1:8001 -c 4 -d 45
+
+docker rm -f fraud-api                  # stop and remove
+```
+
+- The tag gets `-dirty` if the image's input files have uncommitted changes. Commit, then rebuild for a clean tag.
+- Host port 8001 maps to container port 8000 (host port 8000 is used by another project).
+- The container runs as non-root uid 10001. The same environment variables as Phase 2
+  apply, e.g. `docker run -e DECISION_THRESHOLD=0.4 ...`.
+- `docker build` runs a smoke test that loads the real model and scores its saved input
+  example, so a broken image fails at build time.

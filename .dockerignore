@@ -1,0 +1,24 @@
+# Deny everything by default, then allow only what the image needs.
+# This way a new file (e.g. a .env with secrets) can never leak into the image.
+*
+!docker/
+!requirements-api.txt
+!app/
+!fraud_detection/
+!model_artifacts/
+
+# Never include these, even inside allowed folders:
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+
+# Explicitly excluded (already covered by "*" above, listed for clarity):
+data/
+.venv/
+mlruns/
+mlartifacts/
+mlflow.db
+.git/
+logs/
+tests/
+.pytest_cache/

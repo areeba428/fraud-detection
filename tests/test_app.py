@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app, settings
+from app.model_loader import load_model
 from fraud_detection import config
 from fraud_detection.features import build_features
 
@@ -146,3 +147,15 @@ def test_metrics_endpoint_counts_requests_and_labels(client, test_rows):
     ) == 10
     assert 'fraud_api_request_duration_seconds_bucket{endpoint="/predict",le="0.1",method="POST"}' in after
     assert f'model_version="{app.state.model.version}"' in after
+
+
+def test_slim_loader_is_identical_to_mlflow_loader(test_rows):
+    """The API loads model.skops without MLflow. Prove it is the same model:
+    identical predictions to mlflow.sklearn.load_model on the same folder."""
+    mlflow_sklearn = pytest.importorskip("mlflow.sklearn")  # dev venv only; not in the image
+    reference = mlflow_sklearn.load_model(str(settings.model_path))
+    reference.n_jobs = 1  # parallel summation order adds ~1e-16 noise; compare exactly
+    slim = load_model(settings.model_path, n_jobs=1).model
+    rows = pd.concat([test_rows["fraud"], test_rows["legit"]], ignore_index=True)
+    X = build_features(rows[FIELDS])
+    np.testing.assert_array_equal(reference.predict_proba(X), slim.predict_proba(X))
