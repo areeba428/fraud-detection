@@ -43,13 +43,16 @@ COPY app/ app/
 RUN python -m compileall -q app fraud_detection
 
 # Build-time smoke test: import the whole app, load the REAL model and score the
-# model's own saved input example. A broken image fails here, not in production.
+# model's own saved input example, and check the web UI and its test-set sample are
+# in the image. A broken image fails here, not in production.
 RUN python -c "import json, pandas as pd, app.main; \
 from pathlib import Path; from app.model_loader import load_model; \
 m = load_model(Path('/app/model_artifacts')); \
 ex = json.load(open('/app/model_artifacts/input_example.json')); \
 p = m.model.predict_proba(pd.DataFrame(ex['data'], columns=ex['columns']))[:, 1]; \
-print(f'smoke test OK: model v{m.version}, {len(p)} example rows scored')"
+ui = json.load(open('/app/app/static/sample_transactions.json')); \
+assert Path('/app/app/static/index.html').is_file() and len(ui['transactions']) > 0; \
+print(f'smoke test OK: model v{m.version}, {len(p)} example rows scored; UI sample {len(ui[\"transactions\"])} rows')"
 
 USER 10001
 EXPOSE 8000

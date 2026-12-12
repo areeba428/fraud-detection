@@ -117,7 +117,7 @@ pipeline {
             }
         }
 
-        stage('Export model') {
+        stage('Export model') {   // + the UI's test-set sample
             steps {
                 script { mark('Export model') }
                 // The image ships exactly the model registered as models:/fraud-detector@champion.
@@ -125,6 +125,8 @@ pipeline {
                     curl -fsS -m 5 "$MLFLOW_TRACKING_URI/health" >/dev/null \
                       || { echo "MLflow is not reachable at $MLFLOW_TRACKING_URI (start it first)"; exit 1; }
                     "$PYTHON" scripts/export_model.py
+                    # The web UI's sample of the real held-out test set (generated, never in Git).
+                    "$PYTHON" scripts/make_ui_sample.py
                     "$PYTHON" -c 'import json; d = json.load(open("model_artifacts/model_info.json")); print("Exported", d["name"], "v" + str(d["version"]), "run", d.get("run_id", "?"))'
                 '''
             }
@@ -258,7 +260,7 @@ pipeline {
                 docker rm -f "$SMOKE_CONTAINER" >/dev/null 2>&1 || true
             '''
             junit(testResults: 'reports/junit.xml', allowEmptyResults: true)
-            archiveArtifacts(artifacts: 'reports/**, model_artifacts/model_info.json',
+            archiveArtifacts(artifacts: 'reports/**, model_artifacts/model_info.json, app/static/sample_transactions.json',
                              excludes: 'reports/stop-load',
                              allowEmptyArchive: true, fingerprint: true)
         }

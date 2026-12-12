@@ -20,6 +20,11 @@ if [[ ! -f "$INFO" ]]; then
   echo "ERROR: $INFO not found. Run: python scripts/export_model.py" >&2
   exit 1
 fi
+SAMPLE="app/static/sample_transactions.json"
+if [[ ! -f "$SAMPLE" ]]; then
+  echo "ERROR: $SAMPLE not found (the web UI's sample of the test set). Run: python scripts/make_ui_sample.py" >&2
+  exit 1
+fi
 MODEL_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$INFO")"
 
 if ! GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null)"; then

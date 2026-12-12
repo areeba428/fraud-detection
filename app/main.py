@@ -9,10 +9,13 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.metrics import LATENCY, MODEL_INFO, MODEL_TEST_FRAUD_RATIO, PREDICTIONS, REQUESTS
@@ -64,6 +67,33 @@ app = FastAPI(
 )
 
 
+# ---------- web UI (Phase 8): one static page that calls this API ----------
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Strict policy for the UI only: everything from this origin, no inline code, no CDNs.
+# (Not applied to /docs, whose Swagger UI loads its assets from a CDN.)
+UI_SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+
+
+@app.middleware("http")
+async def ui_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers.update(UI_SECURITY_HEADERS)
+    return response
+
+
 @app.middleware("http")
 async def prometheus_middleware(request: Request, call_next):
     start = time.perf_counter()
@@ -71,7 +101,10 @@ async def prometheus_middleware(request: Request, call_next):
     # Use the route template (e.g. "/predict"), not the raw URL, to keep label
     # cardinality bounded; unknown paths are grouped together.
     route = request.scope.get("route")
-    endpoint = getattr(route, "path", "unmatched")
+    endpoint = getattr(route, "path", None)
+    if endpoint is None:
+        # Files under the /static mount carry no route; group them as one endpoint.
+        endpoint = "/static" if request.url.path.startswith("/static/") else "unmatched"
     if endpoint != "/metrics":
         LATENCY.labels(request.method, endpoint).observe(time.perf_counter() - start)
     REQUESTS.labels(request.method, endpoint, str(response.status_code)).inc()

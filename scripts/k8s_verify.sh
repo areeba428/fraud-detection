@@ -139,6 +139,7 @@ section "2. Smoke test through the Service (NodePort)"
 run "curl -sS -m 5 $BASE_URL/health && echo && curl -sS -m 5 $BASE_URL/ready && echo"
 run "curl -sS -m 5 $BASE_URL/model | $PYTHON -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in (\"name\",\"version\",\"alias\",\"run_name\",\"decision_threshold\")})'"
 run "$PYTHON scripts/replay_transactions.py --url $BASE_URL -n 20 --fraud-share 0.5 --seed 11"
+run "curl -sS -m 5 -o /dev/null -w 'GET / -> HTTP %{http_code}, %{content_type}, %{size_download} bytes\\n' $BASE_URL/ && curl -sS -m 5 $BASE_URL/ | grep -o '<title>[^<]*</title>' && curl -sS -m 5 $BASE_URL/static/sample_transactions.json | $PYTHON -c 'import json,sys; s=json.load(sys.stdin); print(\"UI sample:\", s[\"counts\"], \"rows from\", s[\"source\"])'"
 SUMMARY+=("Smoke test: /health, /ready, /model and 20 real replayed transactions via the Service")
 
 if (( QUICK == 0 )); then

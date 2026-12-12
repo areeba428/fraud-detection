@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Fraud Detection</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Fraud Detection</h1>
+      <p class="sub">Score a PaySim TRANSFER / CASH_OUT transaction with the deployed model.</p>
+    </div>
+    <dl class="model" id="model-info" aria-live="polite">
+      <div><dt>Model</dt><dd id="model-name">loading…</dd></div>
+      <div><dt>Version</dt><dd id="model-version">–</dd></div>
+      <div><dt>Threshold</dt><dd id="model-threshold">–</dd></div>
+    </dl>
+  </header>
+
+  <main class="grid">
+    <section class="card" aria-labelledby="tx-title">
+      <div class="card-head">
+        <h2 id="tx-title">Transaction</h2>
+        <button type="button" id="btn-random" class="secondary" disabled>Load random real transaction</button>
+      </div>
+      <p class="hint" id="sample-info">Loading the sample of the held-out test set…</p>
+      <p class="source" id="tx-source" aria-live="polite">No transaction loaded: load one, type one, or paste JSON below.</p>
+
+      <form id="tx-form" novalidate>
+        <div class="fields">
+          <label>Step <span class="unit">(hour)</span>
+            <input name="step" inputmode="numeric" autocomplete="off">
+          </label>
+          <label>Type
+            <select name="type">
+              <option value="TRANSFER">TRANSFER</option>
+              <option value="CASH_OUT">CASH_OUT</option>
+            </select>
+          </label>
+          <label>Amount
+            <input name="amount" inputmode="decimal" autocomplete="off">
+          </label>
+          <label>Origin balance before
+            <input name="oldbalanceOrg" inputmode="decimal" autocomplete="off">
+          </label>
+          <label>Origin balance after
+            <input name="newbalanceOrig" inputmode="decimal" autocomplete="off">
+          </label>
+          <label>Destination balance before
+            <input name="oldbalanceDest" inputmode="decimal" autocomplete="off">
+          </label>
+          <label>Destination balance after
+            <input name="newbalanceDest" inputmode="decimal" autocomplete="off">
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" id="btn-predict">Predict</button>
+          <button type="button" id="btn-clear" class="ghost">Clear</button>
+        </div>
+      </form>
+
+      <details class="paste">
+        <summary>Paste a JSON row</summary>
+        <label for="json-input" class="visually-hidden">Transaction JSON</label>
+        <textarea id="json-input" rows="5" spellcheck="false"
+          placeholder='{"step": …, "type": "TRANSFER", "amount": …, "oldbalanceOrg": …, "newbalanceOrig": …, "oldbalanceDest": …, "newbalanceDest": …}'></textarea>
+        <p class="hint">An <code>isFraud</code> field (0 or 1), if present, is used as the actual label. Other extra fields are reported and not sent.</p>
+        <button type="button" id="btn-paste" class="secondary">Fill form from JSON</button>
+        <p class="error" id="paste-error" role="alert" hidden></p>
+      </details>
+    </section>
+
+    <section class="card result" aria-labelledby="result-title">
+      <h2 id="result-title">Result</h2>
+      <div id="result-empty" class="empty">Run a prediction to see the result.</div>
+
+      <div id="result" hidden>
+        <div class="verdict" id="verdict"></div>
+        <div class="prob">
+          <div class="prob-label"><span>Fraud probability</span><strong id="prob-value"></strong></div>
+          <div class="bar" role="img" id="prob-bar-wrap"><div class="bar-fill" id="prob-bar"></div><div class="bar-threshold" id="prob-threshold"></div></div>
+        </div>
+        <dl class="facts">
+          <div><dt>Actual label (dataset)</dt><dd id="actual"></dd></div>
+          <div><dt>Model correct?</dt><dd id="correct"></dd></div>
+          <div><dt>Latency (server / round trip)</dt><dd id="latency"></dd></div>
+          <div><dt>Model version</dt><dd id="resp-version"></dd></div>
+        </dl>
+      </div>
+
+      <div id="error-box" class="error-box" role="alert" hidden>
+        <h3 id="error-title"></h3>
+        <ul id="error-list"></ul>
+      </div>
+    </section>
+
+    <section class="card stats" aria-labelledby="stats-title">
+      <div class="card-head">
+        <h2 id="stats-title">This session</h2>
+        <button type="button" id="btn-reset" class="ghost">Reset</button>
+      </div>
+      <div class="counters">
+        <div class="counter"><span class="n" id="c-made">0</span><span>predictions made</span></div>
+        <div class="counter"><span class="n" id="c-correct">0</span><span id="c-correct-label">correct (of 0 with a known label)</span></div>
+        <div class="counter"><span class="n" id="c-caught">0</span><span id="c-caught-label">frauds caught (of 0 frauds)</span></div>
+      </div>
+      <table class="history" id="history" hidden>
+        <caption>Last predictions</caption>
+        <thead><tr><th>#</th><th>Type</th><th class="num">Amount</th><th>Predicted</th><th class="num">P(fraud)</th><th>Actual</th></tr></thead>
+        <tbody id="history-body"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <footer class="foot">
+    Real model, real data: predictions come from <code>POST /predict</code> on this server; sample rows are a
+    random sample of the held-out test set (<code>data/test.csv</code>). <a href="/docs">API docs</a>
+  </footer>
+</body>
+</html>

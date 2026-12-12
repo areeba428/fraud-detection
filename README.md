@@ -441,3 +441,49 @@ sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="fraud-detection"
 restarts are handled); `increase()` is the same times the window; `histogram_quantile`
 estimates a quantile from cumulative `_bucket` counters.
 
+## Phase 8: Web UI
+
+One page served by the API itself at `/` ([app/static/](app/static)): plain HTML, CSS and
+JavaScript, no frameworks, nothing loaded from other origins. It is deployed with the API
+(same image, same Terraform/Jenkins pipeline), at the Service URL:
+
+```bash
+terraform -chdir=infra/terraform output -raw service_url     # http://192.168.58.2:30080 -> open "/"
+# From a Windows browser (WSL2 NAT): kubectl -n fraud-detection port-forward --address 127.0.0.1 svc/fraud-api 8090:80
+#                                     then http://localhost:8090/
+```
+
+What it does:
+
+- **Load random real transaction** picks a row from `app/static/sample_transactions.json` and
+  fills the form; the row's position in `test.csv` and its **actual label** are shown.
+  Editing a field marks the label as unknown (it no longer describes the transaction).
+  Typing a transaction or pasting a JSON row also works (`isFraud` in pasted JSON is used as
+  the actual label; unknown keys are reported, not sent).
+- **Predict** calls `POST /predict` on the same origin and shows the predicted label, the fraud
+  probability against the decision threshold, the actual label, whether the model was right,
+  server and round-trip latency, and the model version (`GET /model`).
+- **Session counters** (kept in `sessionStorage`): predictions made, correct (out of those
+  with a known label), frauds caught (out of actual frauds), and the last 10 predictions.
+- **422 errors** from the API's validation are listed per field and the fields are marked
+  (e.g. a negative amount, a type other than TRANSFER/CASH_OUT, an empty field).
+- Responsive (two columns, one on narrow screens); light and dark follow the OS setting.
+
+**The sample is real held-out data.** `scripts/make_ui_sample.py` draws a reproducible random
+sample from `data/test.csv` (the 20% test split never used for training): 300 legitimate and
+100 fraudulent rows, `random_state=42`, each with its actual label (`isFraud`) and its row
+position (`test_row`). Fraud is over-represented on purpose (0.3% in the test set) so both
+classes appear in a demo. The file is **generated, not committed** (data stays out of Git,
+like `model_artifacts/`): Jenkins generates it in the Export stage, `build_image.sh` refuses to
+build without it, and the image's build-time smoke test checks it is inside the image.
+`tests/test_ui.py` checks every sample row against `data/test.csv` (features and label), that
+regenerating gives the same file, and that the API scores all 400 rows exactly like the model.
+
+**Security.** `/` and `/static/*` are served with a strict Content-Security-Policy
+(`default-src 'self'; script-src 'self'; ...`): no inline scripts, no third-party code, calls only
+to this API. All values are written with `textContent`, never as HTML. (`/docs` keeps FastAPI's
+default, since Swagger UI loads from a CDN.)
+
+**Metrics.** Page and asset requests appear in Prometheus as `endpoint="/"` and
+`endpoint="/static"`; the UI's predictions are ordinary `/predict` requests.
+

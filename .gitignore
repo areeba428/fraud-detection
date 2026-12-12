@@ -15,3 +15,5 @@ crash.log
 # CI scratch files (Jenkins workspace)
 reports/
 .ci-*
+# Web UI sample: generated from data/test.csv by scripts/make_ui_sample.py (data stays out of Git)
+app/static/sample_transactions.json
