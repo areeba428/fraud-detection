@@ -160,3 +160,16 @@ def test_slim_loader_is_identical_to_mlflow_loader(test_rows):
     rows = pd.concat([test_rows["fraud"], test_rows["legit"]], ignore_index=True)
     X = build_features(rows[FIELDS])
     np.testing.assert_array_equal(reference.predict_proba(X), slim.predict_proba(X))
+
+
+def test_metrics_expose_test_set_fraud_ratio(client):
+    """The fraud-ratio alert baseline comes from the model's own offline test results."""
+    m = app.state.model.info["test_metrics"]
+    expected = (m["test_tp"] + m["test_fp"]) / (m["test_tn"] + m["test_fp"] + m["test_fn"] + m["test_tp"])
+    line = next(
+        ln for ln in client.get("/metrics").text.splitlines()
+        if ln.startswith("fraud_model_test_fraud_prediction_ratio{")
+    )
+    assert f'model_version="{app.state.model.version}"' in line
+    assert float(line.split()[-1]) == pytest.approx(expected)
+    assert 0 < expected < 0.05  # PaySim TRANSFER/CASH_OUT: a fraction of a percent

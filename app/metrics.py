@@ -27,6 +27,13 @@ MODEL_INFO = Gauge(
     ["model_name", "model_version"],
 )
 
+MODEL_TEST_FRAUD_RATIO = Gauge(
+    "fraud_model_test_fraud_prediction_ratio",
+    "Share of the offline test set the loaded model predicted as fraud, (tp+fp)/n from "
+    "model_info.json; the baseline the live fraud-prediction ratio is compared with",
+    ["model_version"],
+)
+
 # Pre-create label values so they appear as 0 before the first prediction.
 for _label in ("Fraudulent", "Legitimate"):
     PREDICTIONS.labels(label=_label)

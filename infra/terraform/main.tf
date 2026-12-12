@@ -1,5 +1,4 @@
 # The API (namespace, ConfigMap, Deployment, Service, HPA).
-# Phase 7 adds module "monitoring" (helm_release for Prometheus + Grafana) next to it.
 module "fraud_api" {
   source = "./modules/fraud-api"
 
@@ -29,7 +28,23 @@ module "fraud_api" {
   }
 }
 
-# Used only to print a reachable URL (the Minikube node's IP).
+# Prometheus (+ kube-state-metrics) and Grafana, in their own namespace (Phase 7).
+module "monitoring" {
+  source = "./modules/monitoring"
+
+  namespace     = var.monitoring_namespace
+  app_namespace = module.fraud_api.namespace
+  app_name      = module.fraud_api.deployment_name
+
+  prometheus_chart_version = var.prometheus_chart_version
+  grafana_chart_version    = var.grafana_chart_version
+  retention                = var.prometheus_retention
+  prometheus_node_port     = var.prometheus_node_port
+  grafana_node_port        = var.grafana_node_port
+  grafana_admin_password   = var.grafana_admin_password
+}
+
+# Used only to print reachable URLs (the Minikube node's IP).
 data "kubernetes_nodes" "all" {
   depends_on = [module.fraud_api]
 }

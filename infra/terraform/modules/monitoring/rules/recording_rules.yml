@@ -1,0 +1,24 @@
+# Recording rules: precomputed series used by the alerts and the dashboard.
+# Rendered by Terraform templatefile(): app_namespace / app_name come from the module inputs.
+groups:
+  - name: fraud-api-recording
+    rules:
+      # Predictions (single + batch) made in the last hour, all pods.
+      - record: fraud:predictions:increase1h
+        expr: sum(increase(fraud_predictions_total{job="fraud-api"}[1h]))
+      # Share of predictions labelled Fraudulent over 1 h (alert) and 5 m (dashboard).
+      - record: fraud:fraud_prediction_ratio:1h
+        expr: |
+          sum(increase(fraud_predictions_total{job="fraud-api",label="Fraudulent"}[1h]))
+            / sum(increase(fraud_predictions_total{job="fraud-api"}[1h]))
+      - record: fraud:fraud_prediction_ratio:5m
+        expr: |
+          sum(increase(fraud_predictions_total{job="fraud-api",label="Fraudulent"}[5m]))
+            / sum(increase(fraud_predictions_total{job="fraud-api"}[5m]))
+      # Baseline exported by the API from the model's own offline test results
+      # (model_info.json: (tp+fp)/n). Not a constant in this file.
+      - record: fraud:model_test_fraud_prediction_ratio
+        expr: max(fraud_model_test_fraud_prediction_ratio{job="fraud-api"})
+      # Prediction traffic (excludes /metrics scrapes, /health and /ready probes).
+      - record: fraud:predict_requests:rate5m
+        expr: sum(rate(fraud_api_requests_total{job="fraud-api",endpoint=~"/predict.*"}[5m]))

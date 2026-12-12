@@ -15,7 +15,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.metrics import LATENCY, MODEL_INFO, PREDICTIONS, REQUESTS
+from app.metrics import LATENCY, MODEL_INFO, MODEL_TEST_FRAUD_RATIO, PREDICTIONS, REQUESTS
 from app.model_loader import LoadedModel, load_model
 from app.schemas import (
     BatchItem,
@@ -40,6 +40,9 @@ async def lifespan(app: FastAPI):
     loaded = load_model(settings.model_path, settings.model_n_jobs)
     app.state.model = loaded
     MODEL_INFO.labels(model_name=loaded.info.get("name", "fraud-detector"), model_version=loaded.version).set(1)
+    ratio = offline_fraud_prediction_ratio(loaded.info)
+    if ratio is not None:
+        MODEL_TEST_FRAUD_RATIO.labels(model_version=loaded.version).set(ratio)
     log.info(
         "Loaded model %s v%s (training run %s) from %s; decision_threshold=%s, max_batch_size=%s",
         loaded.info.get("name"),
@@ -77,6 +80,16 @@ async def prometheus_middleware(request: Request, call_next):
     if loaded is not None:
         response.headers["X-Model-Version"] = str(loaded.version)
     return response
+
+
+def offline_fraud_prediction_ratio(info: dict) -> float | None:
+    """(tp + fp) / n on the offline test set, from the exported model_info.json."""
+    m = info.get("test_metrics", {})
+    try:
+        n = m["test_tn"] + m["test_fp"] + m["test_fn"] + m["test_tp"]
+        return (m["test_tp"] + m["test_fp"]) / n if n else None
+    except KeyError:
+        return None
 
 
 def _loaded(request: Request) -> LoadedModel:

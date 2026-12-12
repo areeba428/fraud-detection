@@ -1,0 +1,91 @@
+# Alerting rules, evaluated by Prometheus every scrape_interval. Without Alertmanager they
+# are visible in the Prometheus UI (/alerts) and API (/api/v1/alerts) and as the ALERTS
+# series, which the Grafana dashboard shows.
+# Rendered by Terraform templatefile(): app_namespace / app_name come from the module inputs.
+groups:
+  - name: fraud-api-alerts
+    rules:
+      # Total outage. No ready replica means the Service has no endpoints and every request
+      # fails. "absent(up == 1)" also fires if kube-state-metrics itself is missing and no API
+      # pod can be scraped. for: 1m: a single pod restart never triggers it (min 3 replicas),
+      # and a real outage is reported within ~1.5 min.
+      - alert: FraudApiNoReadyPods
+        expr: |
+          (sum(kube_deployment_status_replicas_ready{namespace="${app_namespace}",deployment="${app_name}"}) < 1)
+            or absent(up{job="fraud-api"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "fraud-api has no ready pods"
+          description: "Deployment ${app_namespace}/${app_name} has no ready replicas (or no pod can be scraped): the API is down."
+
+      # Server errors (5xx) are bugs or crashes, never the client's fault: more than 1% of
+      # prediction requests for 5 minutes. Requires >= 0.1 req/s (30 requests per 5 min), so
+      # one failure in a quiet period does not page.
+      - alert: FraudApiHighServerErrorRate
+        expr: |
+          (sum(rate(fraud_api_requests_total{job="fraud-api",endpoint=~"/predict.*",status=~"5.."}[5m]))
+            / fraud:predict_requests:rate5m) > 0.01
+          and on() fraud:predict_requests:rate5m > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "fraud-api 5xx rate {{ $value | humanizePercentage }}"
+          description: "More than 1% of /predict requests failed with a server error over the last 5 minutes."
+
+      # Client errors (4xx, mostly 422 validation failures) mean callers send bad data, e.g.
+      # an upstream schema change. Some are normal; more than 5% for 10 minutes is a warning.
+      - alert: FraudApiHighClientErrorRate
+        expr: |
+          (sum(rate(fraud_api_requests_total{job="fraud-api",endpoint=~"/predict.*",status=~"4.."}[5m]))
+            / fraud:predict_requests:rate5m) > 0.05
+          and on() fraud:predict_requests:rate5m > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "fraud-api 4xx rate {{ $value | humanizePercentage }}"
+          description: "More than 5% of /predict requests were rejected (invalid input) over the last 10 minutes."
+
+      # p95 latency of single predictions above 100 ms for 5 minutes. A real-time check must
+      # answer inside a payment flow. Measured in the Phase 6 builds (1 client): p95 29-41 ms in
+      # steady state, 75-230 ms for a minute or two during rollouts and pod warm-up. So the
+      # threshold sits well above normal, and for: 5m ignores rollout spikes; a sustained
+      # 100 ms means saturation (HPA not keeping up) or a slow node.
+      # 0.1 s is a histogram bucket boundary, so bucket interpolation cannot move the estimate
+      # across the threshold: the comparison is as exact as the true p95.
+      - alert: FraudApiHighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(fraud_api_request_duration_seconds_bucket{job="fraud-api",endpoint="/predict"}[5m])))
+            > 0.1
+          and on() fraud:predict_requests:rate5m > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "fraud-api p95 latency {{ $value | humanizeDuration }}"
+          description: "95th percentile /predict latency above 100 ms for 5 minutes."
+
+      # Prediction drift: share of transactions flagged as fraud over the last hour, compared
+      # with the share the same model flagged on the offline test set (exported by the API,
+      # ~0.31%). Alert when it is more than 5x higher or 5x lower, with at least 2,000
+      # predictions in the hour: at the baseline 2,000 predictions give ~6 flags, so 0 flags
+      # (P ~ 0.2%) or >= 32 flags (P ~ 0) would be very unlikely by chance. Typical causes:
+      # a feature bug, a change in incoming traffic, or a real fraud wave. for: 15m.
+      - alert: FraudPredictionRatioDrift
+        expr: |
+          (
+            fraud:fraud_prediction_ratio:1h > 5 * scalar(fraud:model_test_fraud_prediction_ratio)
+            or
+            fraud:fraud_prediction_ratio:1h < scalar(fraud:model_test_fraud_prediction_ratio) / 5
+          )
+          and on() fraud:predictions:increase1h >= 2000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "fraud prediction ratio {{ $value | humanizePercentage }} vs offline baseline"
+          description: "The share of transactions predicted as fraud over the last hour is more than 5x away from the test-set ratio."

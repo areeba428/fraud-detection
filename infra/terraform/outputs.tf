@@ -38,3 +38,24 @@ output "namespace" {
   description = "Namespace of the deployment."
   value       = module.fraud_api.namespace
 }
+
+output "prometheus_url" {
+  description = "Prometheus UI/API from the host."
+  value       = "http://${local.node_ip}:${module.monitoring.prometheus_node_port}"
+}
+
+output "grafana_url" {
+  description = "Grafana from the host (user admin; password from TF_VAR_grafana_admin_password)."
+  value       = "http://${local.node_ip}:${module.monitoring.grafana_node_port}"
+}
+
+output "grafana_dashboard_url" {
+  description = "The provisioned Fraud API dashboard."
+  value       = "http://${local.node_ip}:${module.monitoring.grafana_node_port}/d/fraud-api/fraud-api"
+}
+
+output "monitoring_charts" {
+  description = "Deployed Helm chart versions."
+  value       = module.monitoring.chart_versions
+}
+

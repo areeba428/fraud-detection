@@ -175,3 +175,51 @@ variable "log_level" {
     error_message = "log_level must be one of DEBUG, INFO, WARNING, ERROR."
   }
 }
+
+# ---------- monitoring (Phase 7) ----------
+variable "monitoring_namespace" {
+  description = "Namespace for Prometheus and Grafana."
+  type        = string
+  default     = "monitoring"
+}
+
+variable "prometheus_chart_version" {
+  description = "prometheus-community/prometheus chart version (exact)."
+  type        = string
+  default     = "31.0.2"
+}
+
+variable "grafana_chart_version" {
+  description = "grafana-community/grafana chart version (exact)."
+  type        = string
+  default     = "14.9.0"
+}
+
+variable "prometheus_retention" {
+  description = "How long Prometheus keeps samples."
+  type        = string
+  default     = "3d"
+}
+
+variable "prometheus_node_port" {
+  description = "NodePort for Prometheus (30000-32767)."
+  type        = number
+  default     = 30090
+}
+
+variable "grafana_node_port" {
+  description = "NodePort for Grafana (30000-32767)."
+  type        = number
+  default     = 30030
+}
+
+variable "grafana_admin_password" {
+  description = "Grafana admin password. Set it with TF_VAR_grafana_admin_password (scripts/deploy.sh reads it from ~/.config/fraud-detection/grafana-admin-password); never put it in a tfvars file in Git."
+  type        = string
+  sensitive   = true
+  validation {
+    condition     = length(var.grafana_admin_password) >= 12
+    error_message = "grafana_admin_password must be at least 12 characters."
+  }
+}
+
