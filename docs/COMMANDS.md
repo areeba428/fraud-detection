@@ -171,9 +171,10 @@ In the Windows browser, open these tabs and log in:
 - http://127.0.0.1:5000 (MLflow)
 
 The expected outputs below were recorded on this machine on 2026-12-12. Pod names, ages,
-timestamps and latencies will differ. Metrics, counts and labels will not.
+timestamps, latencies and the image tag will differ (the tag is `v1-` plus the deployed commit,
+so it changes after every pipeline run). Metrics, counts and labels will not.
 
-### 0:00 Start a pipeline run first (it takes ~4–5 min and finishes during the demo)
+### 0:00 Start a pipeline run first (it takes ~4–8 min and finishes during the demo)
 
 ```bash
 scripts/jenkins_job.sh --build
@@ -195,7 +196,7 @@ terraform -chdir=infra/terraform output
 Expected (abridged):
 ```
 grafana_url = "http://192.168.58.2:30030"
-image = "fraud-api:v1-9252be1"
+image = "fraud-api:v1-<git sha>"
 model_version = "1"
 monitoring_charts = { "grafana" = "14.9.0", "prometheus" = "31.0.2" }
 prometheus_url = "http://192.168.58.2:30090"
@@ -207,14 +208,14 @@ kubectl -n fraud-detection get deploy,pods,svc,hpa -o wide
 ```
 Expected:
 ```
-deployment.apps/fraud-api   3/3     3            3   ...   fraud-api:v1-9252be1
+deployment.apps/fraud-api   3/3     3            3   ...   fraud-api:v1-<git sha>
 pod/fraud-api-569946c497-9vmcd   1/1     Running   0   ...
 pod/fraud-api-569946c497-df8v7   1/1     Running   0   ...
 pod/fraud-api-569946c497-vz4pf   1/1     Running   0   ...
 service/fraud-api   NodePort   10.101.174.37   <none>   80:30080/TCP
 horizontalpodautoscaler.autoscaling/fraud-api   Deployment/fraud-api   cpu: 0%/70%   3   5   3
 ```
-Say: the image tag is model version plus git commit. There are 3 replicas, and the HPA scales
+Say: the image tag is model version plus git commit (`v1-` and the commit `git log --oneline -1` shows). There are 3 replicas, and the HPA scales
 from 3 to 5 at 70% CPU.
 
 ### 1:30 The API scores real held-out transactions
