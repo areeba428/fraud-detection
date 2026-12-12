@@ -4,7 +4,9 @@
 # Usage:  scripts/deploy.sh <image_tag>     e.g. scripts/deploy.sh v1-4392fb1
 #         scripts/deploy.sh                 deploy the tag the current commit builds to
 # Env:    MINIKUBE_PROFILE (default fraud-detection), IMAGE_NAME (default fraud-api),
-#         TF_DIR (default infra/terraform), TF_EXTRA_ARGS (extra args for terraform apply)
+#         TF_DIR (default infra/terraform), TF_EXTRA_ARGS (extra args for terraform apply),
+#         TF_STATE_PATH (default ~/.local/state/fraud-detection/terraform.tfstate; shared by
+#         every checkout on this machine, including the Jenkins workspace)
 #
 # 1. If the image does not exist locally, build it with scripts/build_image.sh
 #    (only possible when the current checkout builds exactly that tag).
@@ -22,6 +24,7 @@ PROFILE="${MINIKUBE_PROFILE:-fraud-detection}"
 IMAGE_NAME="${IMAGE_NAME:-fraud-api}"
 TF_DIR="${TF_DIR:-infra/terraform}"
 TF="terraform -chdir=$TF_DIR"
+TF_STATE_PATH="${TF_STATE_PATH:-$HOME/.local/state/fraud-detection/terraform.tfstate}"
 
 log() { echo "[deploy $(date '+%H:%M:%S')] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
@@ -53,8 +56,9 @@ minikube -p "$PROFILE" image load "$IMAGE"
 minikube -p "$PROFILE" image ls | grep -q "$IMAGE_NAME:$TAG" || die "$IMAGE not visible in minikube after load"
 
 # ---- 3. terraform -------------------------------------------------------------
-log "terraform init"
-$TF init -input=false -no-color >/dev/null
+log "terraform init (state: $TF_STATE_PATH)"
+mkdir -p "$(dirname "$TF_STATE_PATH")"
+$TF init -input=false -no-color -reconfigure -backend-config="path=$TF_STATE_PATH" >/dev/null
 log "terraform validate"
 $TF validate -no-color
 log "terraform apply (image_tag=$TAG, model_version=$MODEL_VERSION)"

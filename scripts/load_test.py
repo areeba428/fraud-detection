@@ -8,10 +8,13 @@ Usage:  python scripts/load_test.py --url http://127.0.0.1:8001 -c 4 -d 60
 per CONNECTION, so with keep-alive each client sticks to one pod; use this flag
 to spread load over all pods (HPA and rolling-update tests).
 --fail-on-error exits with code 1 if any request failed (for CI).
+--stop-file PATH stops the test early as soon as PATH exists (CI: keep load running
+exactly as long as a deployment takes).
 """
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 import time
@@ -28,12 +31,12 @@ FIELDS = ["step", "type", "amount", "oldbalanceOrg", "newbalanceOrig", "oldbalan
 
 
 def worker(url: str, rows: list[dict], deadline: float, lat: list, errors: list, offset: int,
-           keepalive: bool) -> None:
+           keepalive: bool, stop_file: str | None = None) -> None:
     session = requests.Session()
     if not keepalive:
         session.headers["Connection"] = "close"
     i = offset
-    while time.perf_counter() < deadline:
+    while time.perf_counter() < deadline and not (stop_file and os.path.exists(stop_file)):
         t = time.perf_counter()
         try:
             r = session.post(f"{url}/predict", json=rows[i % len(rows)], timeout=10)
@@ -51,6 +54,7 @@ def main() -> None:
     ap.add_argument("-d", "--duration", type=float, default=60)
     ap.add_argument("--no-keepalive", action="store_true")
     ap.add_argument("--fail-on-error", action="store_true")
+    ap.add_argument("--stop-file", default=None)
     args = ap.parse_args()
 
     rows = pd.read_csv(config.TEST_PATH).sample(5000, random_state=3)[FIELDS].to_dict("records")
@@ -58,7 +62,10 @@ def main() -> None:
     errors: list[str] = []
     deadline = time.perf_counter() + args.duration
     threads = [
-        threading.Thread(target=worker, args=(args.url, rows, deadline, lat, errors, k * 1000, not args.no_keepalive))
+        threading.Thread(
+            target=worker,
+            args=(args.url, rows, deadline, lat, errors, k * 1000, not args.no_keepalive, args.stop_file),
+        )
         for k in range(args.concurrency)
     ]
     start = time.perf_counter()

@@ -13,7 +13,7 @@ import json
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import mlflow
@@ -52,7 +52,7 @@ def main() -> None:
             "run_name": run.info.run_name,
             "source": mv.source,
             "test_metrics": {k: v for k, v in run.data.metrics.items() if k.startswith("test_")},
-            "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
         (local / INFO_FILE).write_text(json.dumps(info, indent=2))
         if dest.exists():

@@ -12,3 +12,6 @@ model_artifacts/
 *.tfplan
 **/terraform.tfvars
 crash.log
+# CI scratch files (Jenkins workspace)
+reports/
+.ci-*

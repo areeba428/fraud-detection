@@ -14,6 +14,10 @@ terraform {
     }
   }
 
-  # Local state (terraform.tfstate, gitignored). See README "Terraform state" for
-  # why a team would use a remote backend with locking instead.
+  # Local state, stored OUTSIDE the checkout so every checkout on this machine (your
+  # terminal and the Jenkins workspace) uses the same state file. scripts/deploy.sh sets
+  # the path: terraform init -backend-config=path=$TF_STATE_PATH
+  # (default ~/.local/state/fraud-detection/terraform.tfstate). The local backend locks
+  # the file during apply. See README for why a team would use a remote backend instead.
+  backend "local" {}
 }

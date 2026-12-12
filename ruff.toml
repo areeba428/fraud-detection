@@ -1,0 +1,9 @@
+# Lint configuration (run in CI: ruff check .)
+target-version = "py312"
+line-length = 120
+extend-exclude = ["infra", "k8s", "docs", "model_artifacts", "mlartifacts", "data", "logs", "reports"]
+
+[lint]
+# E/W: pycodestyle, F: pyflakes (unused imports, undefined names), I: import order,
+# B: bugbear (likely bugs), UP: modern Python syntax
+select = ["E", "W", "F", "I", "B", "UP"]
