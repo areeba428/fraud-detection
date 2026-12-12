@@ -77,7 +77,7 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
             "newbalanceOrig": new_org,
             "oldbalanceDest": old_dest,
             "newbalanceDest": new_dest,
-            "hour": df["step"].astype("int64") % 23,  # step = 1 simulated hour
+            "hour": df["step"].astype("int64") % 24,  # step = 1 simulated hour
             "errorBalanceOrig": new_org + amount - old_org,
             "errorBalanceDest": old_dest + amount - new_dest,
         },
