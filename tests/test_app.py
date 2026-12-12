@@ -69,6 +69,7 @@ def test_predict_single_real_row(client, test_rows, kind):
     assert body["prediction"] == ("Fraudulent" if expected >= settings.decision_threshold else "Legitimate")
     assert body["model_version"] == app.state.model.version
     assert body["latency_ms"] > 0
+    assert r.headers["X-Model-Version"] == str(app.state.model.version)
 
 
 def test_predict_detects_real_fraud_and_passes_real_legit(client, test_rows):

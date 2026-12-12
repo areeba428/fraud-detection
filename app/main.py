@@ -72,6 +72,10 @@ async def prometheus_middleware(request: Request, call_next):
     if endpoint != "/metrics":
         LATENCY.labels(request.method, endpoint).observe(time.perf_counter() - start)
     REQUESTS.labels(request.method, endpoint, str(response.status_code)).inc()
+    # Lets clients (and a rolling update observer) see which model answered.
+    loaded = request.app.state.model
+    if loaded is not None:
+        response.headers["X-Model-Version"] = str(loaded.version)
     return response
 
 
