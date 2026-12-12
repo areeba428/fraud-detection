@@ -487,3 +487,18 @@ default, since Swagger UI loads from a CDN.)
 **Metrics.** Page and asset requests appear in Prometheus as `endpoint="/"` and
 `endpoint="/static"`; the UI's predictions are ordinary `/predict` requests.
 
+Evidence: [docs/phase8-evidence.md](docs/phase8-evidence.md).
+
+### Phase 8 screenshots
+
+<!-- Screenshots to be added. Put the images in docs/screenshots/ and replace each TODO. -->
+
+| # | Screenshot | Shows |
+|---|---|---|
+| 1 | TODO `docs/screenshots/ui-fraud-caught.png` | A real fraud row loaded and predicted: Fraudulent, probability, actual label, "Model correct? Yes" |
+| 2 | TODO `docs/screenshots/ui-legit.png` | A real legitimate row: Legitimate, low probability, correct |
+| 3 | TODO `docs/screenshots/ui-422.png` | Validation error: e.g. a negative amount, listed per field with the field marked |
+| 4 | TODO `docs/screenshots/ui-session.png` | Session counters and the last-predictions table after several predictions |
+| 5 | TODO `docs/screenshots/ui-dark-mobile.png` | Dark mode and the one-column layout (narrow window) |
+| 6 | TODO `docs/screenshots/jenkins-stages-build8.png` | Jenkins build #8 stage view: all stages green |
+
