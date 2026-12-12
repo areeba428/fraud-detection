@@ -72,6 +72,6 @@ test_tn=552351
 | 3. Docker image | done | README Phase 3 measurements |
 | 4. Kubernetes manifests (Minikube) | done (superseded by Terraform) | docs/phase4-evidence.md |
 | 5. Terraform (kubernetes + helm providers) | done | docs/phase5-evidence.md |
-| 6. Jenkins CI/CD | in progress | docs/phase6-evidence.md |
+| 6. Jenkins CI/CD (pollSCM, 9 stages, metric gate) | done | docs/phase6-evidence.md |
 | 7. Prometheus + Grafana | not started | |
 | 8. Minimal HTML frontend | not started | |

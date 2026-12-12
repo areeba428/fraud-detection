@@ -259,6 +259,7 @@ pipeline {
             '''
             junit(testResults: 'reports/junit.xml', allowEmptyResults: true)
             archiveArtifacts(artifacts: 'reports/**, model_artifacts/model_info.json',
+                             excludes: 'reports/stop-load',
                              allowEmptyArchive: true, fingerprint: true)
         }
         success {

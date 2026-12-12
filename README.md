@@ -167,6 +167,9 @@ deploy entry point (Jenkins calls it in Phase 6).
 scripts/deploy.sh v1-31ac4d3   # deploy a specific image tag
 scripts/deploy.sh              # deploy the tag the current commit builds to (builds it if missing)
 
+# The state lives outside the repo (shared with the Jenkins workspace); deploy.sh runs this init.
+terraform -chdir=infra/terraform init -reconfigure \
+  -backend-config=path=$HOME/.local/state/fraud-detection/terraform.tfstate
 terraform -chdir=infra/terraform output                  # URL, image tag, model version
 terraform -chdir=infra/terraform plan -var image_tag=v1-31ac4d3 -var model_version=1
 terraform -chdir=infra/terraform destroy -var image_tag=v1-31ac4d3 -var model_version=1
@@ -240,4 +243,89 @@ copy of the state, they overwrite each other's changes or Terraform loses track 
 resources. A **remote backend** (e.g. S3 + DynamoDB, Azure Blob, GCS, Terraform Cloud) keeps
 one shared, backed-up, access-controlled state. **Locking** makes a second `apply` wait
 until the first finishes. For this single-developer project on a local Minikube, local
-state is enough. In Phase 6, Jenkins runs on the same machine and uses the same state file.
+state is enough. In Phase 6 the state moved out of the repo to
+`~/.local/state/fraud-detection/terraform.tfstate` (`backend "local"` + `-backend-config`), so
+the Jenkins workspace and a terminal checkout use the **same** state file; Jenkins'
+`disableConcurrentBuilds()` plus Terraform's local lock file prevent two applies at once.
+
+## Phase 6: CI/CD with Jenkins
+
+Every push to `main` is tested, built, deployed and verified automatically by the native
+Jenkins on this machine (http://localhost:8080). The job is defined in code:
+[Jenkinsfile](Jenkinsfile) (the pipeline) and
+[ci/jenkins/fraud-detection.xml](ci/jenkins/fraud-detection.xml) (the job: Pipeline from
+SCM, GitHub `main`, `pollSCM H/2 * * * *`).
+
+```bash
+scripts/jenkins_job.sh            # create the job, or update it from the XML (REST API)
+scripts/jenkins_job.sh --build    # ... and start a build now
+```
+
+The API token lives in `~/.config/fraud-detection/jenkins-auth` (`user:token`, mode 600),
+never in Git; the public repo needs no Git credentials.
+
+### Pipeline
+
+```
+ git push (main)
+      |   Jenkins polls GitHub every 2 min
+      v
+ +----------+   +--------------+   +---------------+   +--------------+   +------------+
+ | Checkout |-->| Install deps |-->| Static checks |-->| Export model |-->| Unit tests |
+ +----------+   | cached venv  |   | ruff, bash -n |   | MLflow       |   | pytest,    |
+                | (by req hash)|   | tf fmt/valid. |   | @champion    |   | real model |
+                +--------------+   +---------------+   +--------------+   +------------+
+                                                                                |
+      +-------------------------------------------------------------------------+
+      v
+ +-------------+   +----------------------+   +--------------------+   +--------------------+
+ | Build image |-->| Container smoke test |-->| Deploy             |-->| Verify             |
+ | v<model>-   |   | docker run, /ready,  |   | deploy.sh =        |   | k8s_verify --quick |
+ | <git sha>   |   | 20k stratified rows, |   | terraform apply,   |   | full test set ==   |
+ | (no -dirty) |   | PR-AUC >= 0.95       |   | live load: 0 errors|   | CLAUDE.md metrics  |
+ +-------------+   +----------------------+   +--------------------+   +--------------------+
+   any failure before Deploy -> nothing is deployed; the running version keeps serving
+   post (always): archive reports/, JUnit results, remove the smoke-test container
+```
+
+Evidence (automatic trigger, green rollout with 0 failed requests, a broken commit stopped
+before deploy, revert back to green): [docs/phase6-evidence.md](docs/phase6-evidence.md).
+
+### Setup on this machine (done once)
+
+- Jenkins (Debian package, 2.580.2) already existed with other jobs; it was not reinstalled.
+  All plugins the pipeline uses were already installed (workflow-aggregator, git, junit,
+  timestamper, credentials-binding, ...).
+- A systemd override runs Jenkins as the project user with a 1 GB heap
+  (`/etc/systemd/system/jenkins.service.d/override.conf`: `User=reeba`, `Group=reeba`,
+  `JAVA_OPTS=... -Xms256m -Xmx1g`), and `/var/lib/jenkins`, `/var/cache/jenkins` and
+  `/var/log/jenkins` were chowned to that user.
+
+### CI/CD in one minute (viva notes)
+
+- **CI vs CD.** CI (continuous integration): every commit is linted, tested and built, so
+  broken code is caught minutes after the push. CD (continuous deployment): a commit that
+  passes every check goes to the cluster with no manual step.
+- **Why this stage order.** Cheap, fast checks first (lint 1 s, tests about 15 s); expensive
+  ones (image build, real container, deploy) only if those pass. Everything that can reject
+  a commit runs **before** Deploy; Verify then proves the deployed service reproduces the
+  offline results exactly (the same 554,082 rows, the same confusion matrix).
+- **Why pollSCM, not a webhook.** A GitHub webhook needs GitHub to reach Jenkins over the
+  internet; this Jenkins is on a laptop behind NAT. Polling every 2 minutes needs only
+  outbound HTTPS. `H` spreads polls across jobs instead of all at :00.
+- **Why Jenkins runs as the project user.** The pipeline needs Docker, the Minikube profile,
+  kubectl, the Terraform state and the data, all owned by `reeba`. Trade-off: the Jenkins
+  process (and any pipeline it runs) can do anything this user can, including Docker, which
+  is root-equivalent. Acceptable on a single-user laptop with a login-protected Jenkins;
+  on a shared server you would use a dedicated agent with only the access it needs.
+- **Zero-downtime deploy.** Terraform only changes the image tag; Kubernetes does a rolling
+  update (maxUnavailable 0, maxSurge 1, readiness probe on `/ready`, preStop delay), and the
+  pipeline sends real traffic during it with `--fail-on-error`.
+- **Rollback.** The image tag is `v<model version>-<git sha>`, so every running version maps to
+  one commit. Roll back with `git revert` + push (the pipeline redeploys the old code with full
+  checks), or immediately with `scripts/deploy.sh <previous tag>`.
+- **No secrets in Git.** The Jenkins API token is in a mode-600 file outside the repo; the job
+  needs no Git credentials (public repo); Terraform state is outside the repo.
+- **One real CI bug found.** The first build's Deploy failed because systemd services do not
+  get `WSL_DISTRO_NAME`, which minikube uses on WSL2 to pick the API server address (details
+  in the evidence). Fixed by setting it in the Jenkinsfile.
