@@ -38,6 +38,10 @@ pipeline {
 
     environment {
         MINIKUBE_PROFILE       = 'fraud-detection'   // never the default "minikube" profile
+        // minikube detects WSL2 from this variable and then reaches the API server through
+        // Docker's 127.0.0.1 port-forward (what ~/.kube/config holds). systemd services do
+        // not inherit it, so without it `minikube status` reports "kubeconfig: Misconfigured".
+        WSL_DISTRO_NAME        = "${env.WSL_DISTRO_NAME ?: 'Ubuntu-24.04'}"
         KUBE_CONTEXT           = 'fraud-detection'
         K8S_NAMESPACE          = 'fraud-detection'
         NODE_PORT              = '30080'
