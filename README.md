@@ -348,6 +348,11 @@ python scripts/prom_query.py --url http://192.168.58.2:30090 query '<PromQL>'
 scripts/monitoring_traffic.sh            # real test.csv traffic: steady, burst, invalid (4xx)
 ```
 
+**From a Windows browser** (WSL2 in NAT mode cannot reach the Minikube IP), forward to localhost:
+`kubectl -n monitoring port-forward --address 127.0.0.1 svc/grafana 3000:80` and
+`kubectl -n monitoring port-forward --address 127.0.0.1 svc/prometheus-server 9090:80`, then
+open http://localhost:3000 and http://localhost:9090.
+
 **Grafana password.** A sensitive Terraform variable, `grafana_admin_password`, set through
 `TF_VAR_grafana_admin_password`. `deploy.sh` reads it from
 `~/.config/fraud-detection/grafana-admin-password` (mode 600, outside the repo; Jenkins runs
@@ -355,13 +360,13 @@ as the same user) when the variable is not exported. Terraform puts it in a Kube
 Secret that Grafana reads (`admin.existingSecret`), so it is not in the Helm values. Show it
 with `cat ~/.config/fraud-detection/grafana-admin-password`.
 
-| Component | Chart (pinned) | Requests | Limits | Measured |
+| Component | Chart (pinned) | Requests | Limits | Used during a load burst (`kubectl top`) |
 |---|---|---|---|---|
-| prometheus-server | prometheus-community/prometheus 31.0.2 (Prometheus 3.16) | 128Mi | 384Mi | see evidence |
-| config reloader | (same) | 16Mi | 32Mi | |
-| kube-state-metrics | (subchart) | 48Mi | 96Mi | |
-| Grafana | grafana-community/grafana 14.9.0 (Grafana 13.4) | 192Mi | 512Mi | |
-| **Total** | | **~384Mi** | **~1 GiB** | |
+| prometheus-server | prometheus-community/prometheus 31.0.2 (Prometheus 3.16) | 128Mi | 384Mi | 64Mi |
+| config reloader | (same) | 16Mi | 32Mi | 21Mi |
+| kube-state-metrics | (subchart) | 48Mi | 96Mi | 36Mi |
+| Grafana | grafana-community/grafana 14.9.0 (Grafana 13.4) | 192Mi | 512Mi | 292Mi |
+| **Total** | | **~384Mi** | **~1 GiB** | **413Mi** |
 
 Evidence: [docs/phase7-evidence.md](docs/phase7-evidence.md).
 
@@ -389,7 +394,7 @@ Evidence: [docs/phase7-evidence.md](docs/phase7-evidence.md).
   are picked up within one scrape interval; deleted pods disappear.
 - **Filtered metrics.** cAdvisor and kube-state-metrics are reduced (`metric_relabel_configs`,
   3 collectors, 2 namespaces) to the series the dashboard and alerts use: ~1,300 series in
-  total, so Prometheus runs in < 100 MiB.
+  total (1,730 with 5 API pods), so Prometheus runs in < 100 MiB.
 - **Retention 3 days** (`--storage.tsdb.retention.time=3d`, plus a 1 GB size cap) on a 2 Gi
   PersistentVolume, so data survives a Prometheus restart.
 - **No Alertmanager.** Prometheus evaluates the rules itself; alerts show as pending/firing in

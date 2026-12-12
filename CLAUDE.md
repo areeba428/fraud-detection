@@ -29,6 +29,9 @@ for full documentation and docs/phase*-evidence.md for recorded proof of each ph
   (Docker) and NodePort 30080 (Kubernetes).
 - Terraform state: `~/.local/state/fraud-detection/terraform.tfstate`, shared by every
   checkout on this machine (your terminal and the Jenkins workspace).
+- Monitoring: namespace `monitoring`, Prometheus NodePort 30090, Grafana NodePort 30030 (user admin,
+  password in `~/.config/fraud-detection/grafana-admin-password`, mode 600, read by deploy.sh).
+  Keep the stack within ~1.5 GB (now ~384Mi requests / ~1 GiB limits).
 - Jenkins: native systemd service at http://localhost:8080, running as user `reeba`
   (systemd override, 1 GB heap). Other Jenkins jobs exist and must not be touched.
 - Do not use sudo in automation. Ask the user to run sudo commands.
@@ -45,6 +48,9 @@ scripts/k8s_verify.sh [--quick]                   # cluster checks (+ full test 
 python scripts/evaluate_api.py --url http://$(minikube -p fraud-detection ip):30080 \
     --check-against model_artifacts/model_info.json --reference CLAUDE.md
 scripts/jenkins_job.sh                            # create/update the Jenkins job from ci/jenkins/
+python scripts/prom_query.py --url http://$(minikube -p fraud-detection ip):30090 targets   # or query/alerts/dashboard
+scripts/monitoring_traffic.sh                     # real traffic: steady, burst, invalid (4xx)
+scripts/alert_test.sh                             # API down ~1.5 min: FraudApiNoReadyPods fires, clears
 ```
 
 ## Reference metrics
@@ -73,5 +79,5 @@ test_tn=552351
 | 4. Kubernetes manifests (Minikube) | done (superseded by Terraform) | docs/phase4-evidence.md |
 | 5. Terraform (kubernetes + helm providers) | done | docs/phase5-evidence.md |
 | 6. Jenkins CI/CD (pollSCM, 9 stages, metric gate) | done | docs/phase6-evidence.md |
-| 7. Prometheus + Grafana | not started | |
+| 7. Prometheus + Grafana (Terraform module, alerts, provisioned dashboard) | done | docs/phase7-evidence.md |
 | 8. Minimal HTML frontend | not started | |
