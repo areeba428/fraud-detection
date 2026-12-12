@@ -9,14 +9,19 @@ locals {
   prometheus_service = "${local.prometheus_release}-server"
   ksm_service        = "${local.prometheus_release}-kube-state-metrics"
 
-  # ---- memory budget (whole stack ~0.46 GiB requests / ~0.94 GiB limits) ----
-  # Sized from what the components use for this cluster: a single node, ~12 targets and a
-  # few thousand series (cAdvisor + kube-state-metrics are filtered to what we chart).
+  # ---- memory budget: ~384 MiB requests / ~1 GiB limits for the whole stack ----
+  # Measured after the first deploy (kubectl top): prometheus-server 74Mi with ~1,340 series
+  # (scrape jobs filtered to what we chart), config reloader 17Mi, kube-state-metrics 24Mi
+  # (3 collectors, 2 namespaces), Grafana 245Mi and still starting. Requests ~ steady-state
+  # use (what the scheduler reserves); limits leave headroom for queries and Grafana start-up.
   resources = {
-    prometheus = { requests = { cpu = "100m", memory = "256Mi" }, limits = { cpu = "500m", memory = "512Mi" } }
+    prometheus = { requests = { cpu = "100m", memory = "128Mi" }, limits = { cpu = "500m", memory = "384Mi" } }
     reloader   = { requests = { cpu = "5m", memory = "16Mi" }, limits = { cpu = "50m", memory = "32Mi" } }
     ksm        = { requests = { cpu = "10m", memory = "48Mi" }, limits = { cpu = "100m", memory = "96Mi" } }
-    grafana    = { requests = { cpu = "50m", memory = "128Mi" }, limits = { cpu = "500m", memory = "320Mi" } }
+    # Grafana 13 needs ~250Mi; limit 512Mi. CPU limit 1 (not reserved: the request is 50m)
+    # because a fresh pod migrates its SQLite database at start; at 500m that took > 2.5 min
+    # and the liveness probe killed it.
+    grafana = { requests = { cpu = "50m", memory = "192Mi" }, limits = { cpu = "1", memory = "512Mi" } }
   }
 
   rule_vars = {
@@ -140,8 +145,9 @@ locals {
       passwordKey    = "admin-password"
     }
     # Restart Grafana when the password changes (it reads it only at start). A hash, not
-    # the password, ends up in the Helm values.
-    podAnnotations = { "checksum/admin-secret" = sha256(var.grafana_admin_password) }
+    # the password, ends up in the Helm values; nonsensitive() keeps the plan diff of the
+    # Grafana values readable (a SHA-256 of a 32-char random password reveals nothing).
+    podAnnotations = { "checksum/admin-secret" = nonsensitive(sha256(var.grafana_admin_password)) }
 
     service = { type = "NodePort", nodePort = var.grafana_node_port }
     # No persistent volume: the datasource and dashboard are provisioned from code at
@@ -150,6 +156,13 @@ locals {
     initChownData = { enabled = false }
     testFramework = { enabled = false }
     resources     = local.resources.grafana
+    # No persistence -> every new pod initialises its database first. The startup probe gives
+    # it up to 5 min; liveness/readiness only start after it succeeds (same idea as the API).
+    startupProbe = {
+      httpGet          = { path = "/healthz", port = "grafana" }
+      periodSeconds    = 10
+      failureThreshold = 30
+    }
 
     "grafana.ini" = {
       analytics        = { check_for_updates = false, check_for_plugin_updates = false, reporting_enabled = false }

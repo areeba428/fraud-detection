@@ -329,3 +329,110 @@ before deploy, revert back to green): [docs/phase6-evidence.md](docs/phase6-evid
 - **One real CI bug found.** The first build's Deploy failed because systemd services do not
   get `WSL_DISTRO_NAME`, which minikube uses on WSL2 to pick the API server address (details
   in the evidence). Fixed by setting it in the Jenkinsfile.
+
+## Phase 7: Monitoring (Prometheus + Grafana)
+
+`scripts/deploy.sh` deploys the API **and** the monitoring stack in one `terraform apply`
+(module [infra/terraform/modules/monitoring](infra/terraform/modules/monitoring)). Everything
+is code: scrape jobs, alert/recording rules
+([rules/](infra/terraform/modules/monitoring/rules)), the Grafana datasource and the
+dashboard ([dashboards/fraud-api.json](infra/terraform/modules/monitoring/dashboards/fraud-api.json)).
+
+```bash
+terraform -chdir=infra/terraform output prometheus_url grafana_url grafana_dashboard_url
+# Prometheus http://192.168.58.2:30090   Grafana http://192.168.58.2:30030 (user admin)
+
+python scripts/prom_query.py --url http://192.168.58.2:30090 targets      # all targets up?
+python scripts/prom_query.py --url http://192.168.58.2:30090 alerts       # pending/firing alerts
+python scripts/prom_query.py --url http://192.168.58.2:30090 query '<PromQL>'
+scripts/monitoring_traffic.sh            # real test.csv traffic: steady, burst, invalid (4xx)
+```
+
+**Grafana password.** A sensitive Terraform variable, `grafana_admin_password`, set through
+`TF_VAR_grafana_admin_password`. `deploy.sh` reads it from
+`~/.config/fraud-detection/grafana-admin-password` (mode 600, outside the repo; Jenkins runs
+as the same user) when the variable is not exported. Terraform puts it in a Kubernetes
+Secret that Grafana reads (`admin.existingSecret`), so it is not in the Helm values. Show it
+with `cat ~/.config/fraud-detection/grafana-admin-password`.
+
+| Component | Chart (pinned) | Requests | Limits | Measured |
+|---|---|---|---|---|
+| prometheus-server | prometheus-community/prometheus 31.0.2 (Prometheus 3.16) | 128Mi | 384Mi | see evidence |
+| config reloader | (same) | 16Mi | 32Mi | |
+| kube-state-metrics | (subchart) | 48Mi | 96Mi | |
+| Grafana | grafana-community/grafana 14.9.0 (Grafana 13.4) | 192Mi | 512Mi | |
+| **Total** | | **~384Mi** | **~1 GiB** | |
+
+Evidence: [docs/phase7-evidence.md](docs/phase7-evidence.md).
+
+### Design choices (viva notes)
+
+- **Plain `prometheus` + `grafana` charts, not kube-prometheus-stack.** kube-prometheus-stack
+  also runs the Prometheus Operator, Alertmanager, node-exporter and Grafana sidecars, and ships
+  dozens of default rules and dashboards that scrape far more series (all control-plane
+  components). It was not installed here, so there is no measurement of it; the plain charts with
+  Alertmanager, Pushgateway and node-exporter **disabled** do everything this project needs at
+  ~1 GiB of limits, measured below the 1.5 GB budget.
+- **Own namespace `monitoring`.** The stack has a different lifecycle and permissions than the
+  app (Prometheus needs cluster-wide read access for service discovery); separating them keeps
+  the app namespace app-only and lets either side be deleted or quota'd on its own.
+- **Grafana from the `grafana-community` repo.** The Grafana Helm chart moved there; the old
+  `grafana.github.io` repo stopped at 10.5.14 (January 2026).
+- **Why pin chart versions.** A chart upgrade can change defaults (or the values format); pinning
+  plus Terraform makes every `apply` install exactly the same thing.
+- **Scrape jobs: labels vs annotations.** Prometheus discovers pods through the Kubernetes API
+  (`kubernetes_sd_configs`, role `pod`) and keeps those whose **label**
+  `app.kubernetes.io/name=fraud-api` matches. Labels identify objects and are what selectors
+  use (the Deployment and Service select pods with the same label). **Annotations**
+  (`prometheus.io/scrape`, `prometheus.io/port`, `prometheus.io/path`) are free-form metadata
+  that nothing selects on; the job reads them to know how to scrape. New pods (rollout, HPA)
+  are picked up within one scrape interval; deleted pods disappear.
+- **Filtered metrics.** cAdvisor and kube-state-metrics are reduced (`metric_relabel_configs`,
+  3 collectors, 2 namespaces) to the series the dashboard and alerts use: ~1,300 series in
+  total, so Prometheus runs in < 100 MiB.
+- **Retention 3 days** (`--storage.tsdb.retention.time=3d`, plus a 1 GB size cap) on a 2 Gi
+  PersistentVolume, so data survives a Prometheus restart.
+- **No Alertmanager.** Prometheus evaluates the rules itself; alerts show as pending/firing in
+  its UI and API and as the `ALERTS` series in Grafana. Alertmanager would only add routing
+  (email, Slack), which a laptop demo does not need.
+- **No fake data.** Every panel and alert uses metrics scraped from the running API pods,
+  cAdvisor or kube-state-metrics. The fraud-ratio baseline is not a constant either: the API
+  exports `fraud_model_test_fraud_prediction_ratio`, computed at start-up from the
+  `model_info.json` baked into the image ((tp+fp)/n on the offline test set = 0.31%).
+
+### Alert rules
+
+| Alert | Condition | Why this threshold |
+|---|---|---|
+| FraudApiNoReadyPods (critical) | ready replicas < 1, or no API target up, for 1 min | Total outage. min 3 replicas, so one pod restart never triggers it |
+| FraudApiHighServerErrorRate (critical) | 5xx > 1% of /predict requests for 5 min (≥ 0.1 req/s) | 5xx are always our fault; the traffic floor stops one error in a quiet minute from paging |
+| FraudApiHighClientErrorRate (warning) | 4xx > 5% for 10 min | Callers sending bad data (e.g. upstream schema change); a few 422s are normal |
+| FraudApiHighLatencyP95 (warning) | /predict p95 > 100 ms for 5 min | Steady-state p95 is 29-41 ms; rollouts briefly reach 75-230 ms, which `for: 5m` ignores |
+| FraudPredictionRatioDrift (warning) | fraud ratio over 1 h > 5x or < 1/5 of the test-set ratio, ≥ 2,000 predictions, for 15 min | At 0.31%, 2,000 predictions give ~6 flags: 0 or ≥ 32 is very unlikely by chance |
+
+### PromQL examples
+
+```promql
+# Requests per second (excluding Prometheus' own /metrics scrapes)
+sum by (endpoint) (rate(fraud_api_requests_total{job="fraud-api",endpoint!="/metrics"}[1m]))
+
+# p95 latency of /predict, from the histogram buckets (linear interpolation inside a bucket)
+histogram_quantile(0.95, sum by (le) (rate(fraud_api_request_duration_seconds_bucket{job="fraud-api",endpoint="/predict"}[5m])))
+
+# Share of /predict requests that were 4xx
+sum(rate(fraud_api_requests_total{job="fraud-api",endpoint=~"/predict.*",status=~"4.."}[5m]))
+  / sum(rate(fraud_api_requests_total{job="fraud-api",endpoint=~"/predict.*"}[5m]))
+
+# Live fraud-prediction ratio vs the model's own test-set ratio
+fraud:fraud_prediction_ratio:5m
+fraud:model_test_fraud_prediction_ratio
+
+# Ready API pods and per-pod CPU (cores)
+kube_deployment_status_replicas_ready{namespace="fraud-detection",deployment="fraud-api"}
+sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="fraud-detection",container="fraud-api"}[1m]))
+```
+
+`rate(counter[1m])` is the per-second increase over the last minute (counter resets from pod
+restarts are handled); `increase()` is the same times the window; `histogram_quantile`
+estimates a quantile from cumulative `_bucket` counters.
+

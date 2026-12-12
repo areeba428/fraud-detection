@@ -2,16 +2,18 @@
 # Verify the fraud-api deployment on Kubernetes and record the evidence.
 #
 # Usage:  scripts/k8s_verify.sh                 all checks (~12 min)
-#         scripts/k8s_verify.sh --quick         status + smoke + full test set only (~3 min)
+#         scripts/k8s_verify.sh --quick         status + smoke + full test set + monitoring (~3 min)
 #         scripts/k8s_verify.sh --report FILE   where to write the Markdown evidence
 #                                               (default: docs/phase4-evidence.md)
 # Env:    NAMESPACE (fraud-detection), DEPLOYMENT (fraud-api),
 #         MINIKUBE_PROFILE (fraud-detection), NODE_PORT (30080),
-#         BASE_URL (default: http://<minikube ip>:NODE_PORT), PYTHON (default: .venv/bin/python)
+#         BASE_URL (default: http://<minikube ip>:NODE_PORT), PYTHON (default: .venv/bin/python),
+#         PROM_URL (default: http://<minikube ip>:PROM_NODE_PORT, PROM_NODE_PORT 30090)
 #
 # Checks: 1 status, 2 smoke test via the Service, 3 self-healing, 4 rolling update
 # under load with zero failed requests, 5 full test set vs offline metrics, 6 HPA
-# scale-up and scale-down under real load. Exits non-zero on the first failure.
+# scale-up and scale-down under real load, 7 Prometheus targets up + API metrics
+# present (--quick runs 1, 2, 5, 7). Exits non-zero on the first failure.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -255,6 +257,16 @@ if (( PEAK <= MIN )); then echo "HPA did not scale up" >&2; false; fi
 [[ "$(desired_replicas)" == "$MIN" ]] || { echo "HPA did not scale back to $MIN" >&2; false; }
 SUMMARY+=("HPA: scaled $MIN -> $PEAK pods under load (max $MAX), back to $MIN after the load stopped")
 fi
+
+# ---------------------------------------------------------------- 7. monitoring
+section "7. Monitoring: Prometheus scrapes every API pod"
+PROM_URL="${PROM_URL:-http://$(minikube -p "$PROFILE" ip):${PROM_NODE_PORT:-30090}}"
+WANT_PODS="$(ready_replicas)"
+note "Prometheus at $PROM_URL must have every active target up, one fraud-api target per ready pod ($WANT_PODS), and the API's request counter must return data (waits up to 120 s for pods that just started)."
+run "$PYTHON scripts/prom_query.py --url $PROM_URL targets --require-job fraud-api=$WANT_PODS --require-job kube-state-metrics=1 --require-job kubernetes-nodes-cadvisor --require-job prometheus --wait 120"
+run "$PYTHON scripts/prom_query.py --url $PROM_URL query 'sum by (endpoint) (fraud_api_requests_total{job=\"fraud-api\"})' --expect-positive"
+run "$PYTHON scripts/prom_query.py --url $PROM_URL query 'sum(kube_deployment_status_replicas_ready{namespace=\"$NAMESPACE\",deployment=\"$DEPLOYMENT\"})' --expect-positive"
+SUMMARY+=("Prometheus: all targets up ($WANT_PODS API pods, cAdvisor, kube-state-metrics, itself); fraud_api_requests_total and ready replicas return data")
 
 trap - ERR
 write_report "PASSED"
