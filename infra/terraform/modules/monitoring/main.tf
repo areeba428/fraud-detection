@@ -202,7 +202,8 @@ locals {
     }
     dashboards = {
       fraud-detection = {
-        fraud-api = { json = file("${path.module}/dashboards/fraud-api.json") }
+        fraud-api          = { json = file("${path.module}/dashboards/fraud-api.json") }
+        fraud-api-overview = { json = file("${path.module}/dashboards/fraud-api-overview.json") }
       }
     }
   }
